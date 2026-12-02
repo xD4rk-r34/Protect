@@ -1,0 +1,6 @@
+*.p8
+*.map
+*.seeds
+build/
+native/bin/
+native/obj/

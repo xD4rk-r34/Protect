@@ -1,0 +1,5 @@
+# Keep one exact binary class name:
+com.example.myvisuals.ReflectionEntry
+
+# Keep every class in a package:
+com.example.myvisuals.config.**
