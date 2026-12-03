@@ -55,6 +55,7 @@ final class MinecraftObfuscator implements Opcodes {
     private static final int MAX_CLASS_BYTES = 64 * 1024 * 1024;
     private static final int MAX_TEXT_RESOURCE_BYTES = 1_048_576;
     private static final int MAX_RESOURCE_SCAN_BYTES = 16 * 1024 * 1024;
+    private static final String RANDOM_CLASS_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     private static final Pattern TEXT_RESOURCE = Pattern.compile(
             "(?i).+\\.(json|toml|properties|cfg|txt|ya?ml|xml|mcmeta|lang|accesswidener|refmap)$");
     private static final Set<String> SERIALIZATION_HOOKS = Set.of(
@@ -101,7 +102,7 @@ final class MinecraftObfuscator implements Opcodes {
         try {
             Analysis analysis = analyze(input, keepFile);
             NameMaps nameMaps = createNameMaps(analysis.classes(), analysis.stringReferences(),
-                    analysis.resourceTexts(), analysis.entryNames(), nameKey);
+                    analysis.resourceTexts(), analysis.entryNames(), nameKey, random);
             Set<String> plannedEntries = new HashSet<>(analysis.entryNames());
             for (String mappedClass : nameMaps.classNames().values()) {
                 plannedEntries.add(mappedClass + ".class");
@@ -329,7 +330,8 @@ final class MinecraftObfuscator implements Opcodes {
     }
 
     private static NameMaps createNameMaps(Map<String, ClassInfo> classes, Set<String> stringReferences,
-                                           List<String> resourceTexts, Set<String> entryNames, byte[] secret)
+                                           List<String> resourceTexts, Set<String> entryNames, byte[] secret,
+                                           SecureRandom random)
             throws GeneralSecurityException {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(secret, "HmacSHA256"));
@@ -340,24 +342,12 @@ final class MinecraftObfuscator implements Opcodes {
                     || classNameReferenced(info.name(), stringReferences, resourceTexts, entryNames)) {
                 continue;
             }
-            String input = "C\0" + info.name();
-            byte[] digest = mac.doFinal(input.getBytes(StandardCharsets.UTF_8));
             int separator = info.name().lastIndexOf('/');
             String packageName = separator < 0 ? "" : info.name().substring(0, separator + 1);
-            String candidate = null;
-            for (int bytes = 5; bytes <= digest.length; bytes++) {
-                String attempt = packageName + "P" + toHex(digest, bytes);
-                if (usedClassNames.add(attempt)) {
-                    candidate = attempt;
-                    break;
-                }
-            }
-            if (candidate == null) {
-                int suffix = 0;
-                do {
-                    candidate = packageName + "P" + toHex(digest, digest.length) + Integer.toString(++suffix, 36);
-                } while (!usedClassNames.add(candidate));
-            }
+            String candidate;
+            do {
+                candidate = packageName + randomClassName(random);
+            } while (!usedClassNames.add(candidate));
             classNames.put(info.name(), candidate);
         }
 
@@ -393,6 +383,14 @@ final class MinecraftObfuscator implements Opcodes {
             }
         }
         return new NameMaps(classNames, fields, methods);
+    }
+
+    private static String randomClassName(SecureRandom random) {
+        StringBuilder name = new StringBuilder(10).append('q');
+        for (int i = 0; i < 9; i++) {
+            name.append(RANDOM_CLASS_ALPHABET.charAt(random.nextInt(RANDOM_CLASS_ALPHABET.length())));
+        }
+        return name.toString();
     }
 
     private static String keyedName(Mac mac, String kind, MemberKey key, Set<String> usedNames) {
