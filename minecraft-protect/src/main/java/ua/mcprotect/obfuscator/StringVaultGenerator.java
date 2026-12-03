@@ -9,6 +9,12 @@ import java.util.Arrays;
 
 /** Emits a small per-build AES-GCM string decoder into the protected JAR. */
 final class StringVaultGenerator implements Opcodes {
+    // Keep the ciphertext ceiling aligned with the 40,000-byte source-string
+    // limit in MinecraftObfuscator, plus the 16-byte GCM authentication tag.
+    private static final int MIN_CIPHERTEXT_BASE64_CHARS = 24;
+    private static final int MAX_CIPHERTEXT_BASE64_CHARS = 53_356;
+    private static final int NONCE_BASE64_CHARS = 16;
+
     private StringVaultGenerator() {
     }
 
@@ -77,9 +83,64 @@ final class StringVaultGenerator implements Opcodes {
                 new String[]{"java/security/GeneralSecurityException"});
         mv.visitCode();
 
+        org.objectweb.asm.Label invalidInput = new org.objectweb.asm.Label();
+        org.objectweb.asm.Label validInput = new org.objectweb.asm.Label();
         org.objectweb.asm.Label decrypt = new org.objectweb.asm.Label();
-        mv.visitFieldInsn(GETSTATIC, owner, "C", "Ljava/util/concurrent/ConcurrentHashMap;");
+
+        // Generated call sites use padded Base64, a 12-byte nonce (16 chars),
+        // and at most 40,000 plaintext bytes. Reject malformed or oversized
+        // arguments before allocating decoded arrays.
         mv.visitVarInsn(ALOAD, 0);
+        mv.visitJumpInsn(IFNULL, invalidInput);
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitJumpInsn(IFNULL, invalidInput);
+        mv.visitVarInsn(ALOAD, 0);
+        mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "length", "()I", false);
+        pushInt(mv, MIN_CIPHERTEXT_BASE64_CHARS);
+        mv.visitJumpInsn(IF_ICMPLT, invalidInput);
+        mv.visitVarInsn(ALOAD, 0);
+        mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "length", "()I", false);
+        pushInt(mv, MAX_CIPHERTEXT_BASE64_CHARS);
+        mv.visitJumpInsn(IF_ICMPGT, invalidInput);
+        mv.visitVarInsn(ALOAD, 0);
+        mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "length", "()I", false);
+        pushInt(mv, 3);
+        mv.visitInsn(IAND);
+        mv.visitJumpInsn(IFNE, invalidInput);
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "length", "()I", false);
+        pushInt(mv, NONCE_BASE64_CHARS);
+        mv.visitJumpInsn(IF_ICMPNE, invalidInput);
+        mv.visitJumpInsn(GOTO, validInput);
+
+        mv.visitLabel(invalidInput);
+        mv.visitTypeInsn(NEW, "java/security/GeneralSecurityException");
+        mv.visitInsn(DUP);
+        mv.visitLdcInsn("Invalid encrypted string payload.");
+        mv.visitMethodInsn(INVOKESPECIAL, "java/security/GeneralSecurityException", "<init>",
+                "(Ljava/lang/String;)V", false);
+        mv.visitInsn(ATHROW);
+
+        mv.visitLabel(validInput);
+        // Include both encoded inputs in the cache identity. The delimiter is
+        // outside the Base64 alphabet, so this composite key is unambiguous.
+        mv.visitTypeInsn(NEW, "java/lang/StringBuilder");
+        mv.visitInsn(DUP);
+        mv.visitMethodInsn(INVOKESPECIAL, "java/lang/StringBuilder", "<init>", "()V", false);
+        mv.visitVarInsn(ALOAD, 0);
+        mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append",
+                "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false);
+        mv.visitIntInsn(BIPUSH, ':');
+        mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append",
+                "(C)Ljava/lang/StringBuilder;", false);
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "append",
+                "(Ljava/lang/String;)Ljava/lang/StringBuilder;", false);
+        mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/StringBuilder", "toString", "()Ljava/lang/String;", false);
+        mv.visitVarInsn(ASTORE, 10);
+
+        mv.visitFieldInsn(GETSTATIC, owner, "C", "Ljava/util/concurrent/ConcurrentHashMap;");
+        mv.visitVarInsn(ALOAD, 10);
         mv.visitMethodInsn(INVOKEVIRTUAL, "java/util/concurrent/ConcurrentHashMap", "get",
                 "(Ljava/lang/Object;)Ljava/lang/Object;", false);
         mv.visitInsn(DUP);
@@ -93,11 +154,19 @@ final class StringVaultGenerator implements Opcodes {
         mv.visitVarInsn(ALOAD, 0);
         mv.visitMethodInsn(INVOKEVIRTUAL, "java/util/Base64$Decoder", "decode", "(Ljava/lang/String;)[B", false);
         mv.visitVarInsn(ASTORE, 2);
+        mv.visitVarInsn(ALOAD, 2);
+        mv.visitInsn(ARRAYLENGTH);
+        pushInt(mv, 16);
+        mv.visitJumpInsn(IF_ICMPLE, invalidInput);
 
         mv.visitMethodInsn(INVOKESTATIC, "java/util/Base64", "getDecoder", "()Ljava/util/Base64$Decoder;", false);
         mv.visitVarInsn(ALOAD, 1);
         mv.visitMethodInsn(INVOKEVIRTUAL, "java/util/Base64$Decoder", "decode", "(Ljava/lang/String;)[B", false);
         mv.visitVarInsn(ASTORE, 3);
+        mv.visitVarInsn(ALOAD, 3);
+        mv.visitInsn(ARRAYLENGTH);
+        pushInt(mv, 12);
+        mv.visitJumpInsn(IF_ICMPNE, invalidInput);
 
         mv.visitLdcInsn("AES/GCM/NoPadding");
         mv.visitMethodInsn(INVOKESTATIC, "javax/crypto/Cipher", "getInstance",
@@ -154,7 +223,7 @@ final class StringVaultGenerator implements Opcodes {
         mv.visitVarInsn(ASTORE, 8);
 
         mv.visitFieldInsn(GETSTATIC, owner, "C", "Ljava/util/concurrent/ConcurrentHashMap;");
-        mv.visitVarInsn(ALOAD, 0);
+        mv.visitVarInsn(ALOAD, 10);
         mv.visitVarInsn(ALOAD, 8);
         mv.visitMethodInsn(INVOKEVIRTUAL, "java/util/concurrent/ConcurrentHashMap", "putIfAbsent",
                 "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", false);
