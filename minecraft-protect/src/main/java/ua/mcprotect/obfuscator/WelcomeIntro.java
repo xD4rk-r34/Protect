@@ -115,7 +115,7 @@ final class WelcomeIntro {
         private static final String[] GREETINGS = {"Hello", "Hola", "Bonjour", "Привіт", "Hello"};
         private static final long GREETING_MS = 920L;
         private long elapsed;
-        private final Font greetingFont = ProtectGui.helloFont(85f);
+        private final Font greetingFont = ProtectGui.greetingFont(85f);
         private final Font sansFont = ProtectGui.greetingFont(17f);
 
         private WelcomeCanvas() {

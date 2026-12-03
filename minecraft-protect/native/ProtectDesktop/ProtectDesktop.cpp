@@ -232,7 +232,7 @@ fs::path AppDirectory() {
 void LoadPrivateFonts() {
     gPrivateFonts = std::make_unique<PrivateFontCollection>();
     const fs::path fontDir = AppDirectory() / L"fonts";
-    for (const wchar_t* filename : {L"grass-flower.otf", L"jost-book.ttf", L"jost-medium.ttf", L"inter-light.ttf"}) {
+    for (const wchar_t* filename : {L"grass-flower.otf", L"jost-book.ttf", L"jost-medium.ttf"}) {
         const fs::path file = fontDir / filename;
         if (fs::is_regular_file(file)) gPrivateFonts->AddFontFile(file.c_str());
     }
@@ -1022,9 +1022,9 @@ float Ease(float value) {
 }
 
 void DrawHelloPhrase(Graphics& graphics, int width, int height, const std::wstring& phrase, float alpha, float reveal, bool drawPen) {
-    // Keep the welcome greeting in Inter Light, independent of the
+    // Keep the welcome greeting in the light system face, independent of the
     // workspace typography used after the intro.
-    FontFamily greetingFont(L"Inter Light", gPrivateFonts.get());
+    FontFamily greetingFont(L"Segoe UI Light");
     RectF phraseRect(0.0f, height * 0.34f, static_cast<float>(width), 110.0f);
     GraphicsPath path;
     StringFormat centered;
