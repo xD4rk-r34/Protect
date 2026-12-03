@@ -124,7 +124,14 @@ public final class ProtectGui {
     }
 
     static Font helloFont(float size) {
-        return new Font("Inter", Font.PLAIN, Math.round(size));
+        try (InputStream stream = ProtectGui.class.getResourceAsStream("/fonts/inter-light.ttf")) {
+            if (stream != null) {
+                return Font.createFont(Font.TRUETYPE_FONT, stream).deriveFont(size);
+            }
+        } catch (Exception ignored) {
+            // Fall back to the existing light system face if the bundled font is unavailable.
+        }
+        return greetingFont(size);
     }
 
     private void buildWindow() {
