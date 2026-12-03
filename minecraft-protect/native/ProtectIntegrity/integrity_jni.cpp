@@ -1,5 +1,8 @@
 #include "ProtectNativeApi.h"
 
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
 #include <jni.h>
 
 #include <array>
@@ -12,6 +15,15 @@ void throw_io(JNIEnv* env, const char* message) {
         env->ThrowNew(exception, message);
     }
 }
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    if (vm == nullptr) return JNI_ERR;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_8) != JNI_OK || env == nullptr) {
+        return JNI_ERR;
+    }
+    return JNI_VERSION_1_8;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -36,10 +48,13 @@ Java_ua_mcprotect_core_NativeIntegrity_sha256File0(JNIEnv* env, jclass, jstring 
     std::array<char, 65> digest{};
     const MP_Result result = MP_Sha256FileW(path.c_str(), digest.data(), static_cast<std::uint32_t>(digest.size()));
     if (result != MP_OK) {
+        SecureZeroMemory(digest.data(), digest.size());
         throw_io(env, "Native SHA-256 file verification failed.");
         return nullptr;
     }
-    return env->NewStringUTF(digest.data());
+    jstring encoded = env->NewStringUTF(digest.data());
+    SecureZeroMemory(digest.data(), digest.size());
+    return encoded;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -79,6 +94,7 @@ Java_ua_mcprotect_core_NativeIntegrity_verifyFileSha2560(
 
     const MP_Result result = MP_VerifyFileSha256W(path.c_str(), expected.data(),
                                                    static_cast<std::uint32_t>(expected.size()));
+    SecureZeroMemory(expected.data(), expected.size());
     if (result == MP_OK) return JNI_TRUE;
     if (result == MP_HASH_MISMATCH) return JNI_FALSE;
     throw_io(env, "Native SHA-256 verification could not read or validate the file.");

@@ -1,0 +1,7 @@
+LIBRARY ProtectIntegrity
+EXPORTS
+    JNI_OnLoad
+    Java_ua_mcprotect_core_NativeIntegrity_sha256File0
+    Java_ua_mcprotect_core_NativeIntegrity_verifyFileSha2560
+    MP_Sha256FileW
+    MP_VerifyFileSha256W

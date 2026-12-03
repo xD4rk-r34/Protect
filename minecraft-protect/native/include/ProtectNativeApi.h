@@ -14,6 +14,13 @@ enum MP_Result : std::int32_t {
     MP_BUFFER_TOO_SMALL = 8,
 };
 
+// C ABI sizes. The functions below are extern "C" and __cdecl (the x64 Windows ABI).
+constexpr std::uint32_t MP_SHA256_DIGEST_BYTES = 32;
+constexpr std::uint32_t MP_SHA256_HEX_LENGTH = MP_SHA256_DIGEST_BYTES * 2;
+constexpr std::uint32_t MP_SHA256_HEX_CAPACITY = MP_SHA256_HEX_LENGTH + 1;
+constexpr std::uint32_t MP_MAX_LICENSE_TOKEN_BYTES = 64u * 1024u;
+constexpr std::uint32_t MP_MAX_PROTECTED_TOKEN_BYTES = MP_MAX_LICENSE_TOKEN_BYTES + 4096u;
+
 #if defined(PROTECT_INTEGRITY_EXPORTS)
 #define MP_INTEGRITY_API __declspec(dllexport)
 #else

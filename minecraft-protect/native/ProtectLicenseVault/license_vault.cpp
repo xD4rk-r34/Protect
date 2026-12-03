@@ -3,14 +3,14 @@
 #include <Windows.h>
 #include <dpapi.h>
 
+#include <cstdint>
 #include <cstring>
-#include <limits>
 
 #pragma comment(lib, "Crypt32.lib")
 
 namespace {
-constexpr std::uint32_t kMaxTokenLength = 64 * 1024;
-constexpr std::uint32_t kMaxProtectedTokenLength = kMaxTokenLength + 4096;
+constexpr std::uint32_t kMaxTokenLength = MP_MAX_LICENSE_TOKEN_BYTES;
+constexpr std::uint32_t kMaxProtectedTokenLength = MP_MAX_PROTECTED_TOKEN_BYTES;
 // Context binding, not a secret. The authenticity of the token must be checked by the caller.
 constexpr BYTE kEntropy[] = {
     'M','C','P','r','o','t','e','c','t','-','L','i','c','e','n','s','e','-','v','1'
@@ -26,6 +26,16 @@ MP_Result transform_token(const std::uint8_t* input, std::uint32_t input_length,
     }
     if (input_length > (protect ? kMaxTokenLength : kMaxProtectedTokenLength)) {
         return MP_SIZE_LIMIT;
+    }
+    if (output != nullptr && output_capacity > 0) {
+        const auto input_begin = reinterpret_cast<std::uintptr_t>(input);
+        const auto output_begin = reinterpret_cast<std::uintptr_t>(output);
+        const std::uintptr_t input_end = input_begin + input_length;
+        const std::uintptr_t output_end = output_begin + output_capacity;
+        if (input_end < input_begin || output_end < output_begin
+            || (input_begin < output_end && output_begin < input_end)) {
+            return MP_INVALID_ARGUMENT;
+        }
     }
 
     DATA_BLOB input_blob{};

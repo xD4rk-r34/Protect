@@ -22,7 +22,10 @@ jbyteArray transform(JNIEnv* env, jbyteArray token, bool protect) {
         return nullptr;
     }
     const jsize length = env->GetArrayLength(token);
-    if (length <= 0 || length > 64 * 1024) {
+    const jsize limit = protect
+        ? static_cast<jsize>(MP_MAX_LICENSE_TOKEN_BYTES)
+        : static_cast<jsize>(MP_MAX_PROTECTED_TOKEN_BYTES);
+    if (length <= 0 || length > limit) {
         throw_security(env, "License token has an invalid size.");
         return nullptr;
     }
@@ -34,7 +37,7 @@ jbyteArray transform(JNIEnv* env, jbyteArray token, bool protect) {
         return nullptr;
     }
 
-    std::vector<std::uint8_t> output(64 * 1024 + 4096);
+    std::vector<std::uint8_t> output(MP_MAX_PROTECTED_TOKEN_BYTES);
     std::uint32_t output_length = 0;
     const std::uint32_t input_length = static_cast<std::uint32_t>(input.size());
     const MP_Result result = protect
@@ -52,13 +55,25 @@ jbyteArray transform(JNIEnv* env, jbyteArray token, bool protect) {
     }
 
     jbyteArray result_array = env->NewByteArray(static_cast<jsize>(output_length));
-    if (result_array != nullptr) {
-        env->SetByteArrayRegion(result_array, 0, static_cast<jsize>(output_length),
-                                reinterpret_cast<const jbyte*>(output.data()));
+    if (result_array == nullptr) {
+        SecureZeroMemory(output.data(), output.size());
+        return nullptr;
     }
+    env->SetByteArrayRegion(result_array, 0, static_cast<jsize>(output_length),
+                            reinterpret_cast<const jbyte*>(output.data()));
     SecureZeroMemory(output.data(), output.size());
+    if (env->ExceptionCheck()) return nullptr;
     return result_array;
 }
+}
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+    if (vm == nullptr) return JNI_ERR;
+    JNIEnv* env = nullptr;
+    if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_8) != JNI_OK || env == nullptr) {
+        return JNI_ERR;
+    }
+    return JNI_VERSION_1_8;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL

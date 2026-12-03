@@ -13,15 +13,18 @@ The project sets `PrecompiledHeader` to `NotUsing` in both DLL projects, avoidin
 
 ## Build
 
-Open `ProtectNative.sln` in Visual Studio and build `Release | x64`. Set `JdkRoot` to a JDK 17+ directory if Visual Studio does not inherit `JAVA_HOME`. From PowerShell:
+Open `ProtectNative.sln` in Visual Studio and build `Release | x64`. JNI headers come from a JDK 17 or newer. Set `JdkRoot` when `JAVA_HOME` is empty. From `minecraft-protect`, this builds only the two DLLs:
 
 ```powershell
 & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" `
-  native\ProtectNative.sln /m /p:Configuration=Release /p:Platform=x64 `
-  /p:JdkRoot="C:\Program Files\Java\jdk-21"
+  native\ProtectNative.sln /m "/t:ProtectIntegrity;ProtectLicenseVault" `
+  /p:Configuration=Release /p:Platform=x64 `
+  /p:JdkRoot="C:\Program Files\Java\jdk-21.0.12.1"
 ```
 
-The DLLs are written to `native\bin\x64\Release`. To opt into them, start the Java process with `-Dmcprotect.native.dir=<absolute DLL directory>`. Without that property the artifact verifier uses Java hashing. If the property is supplied and a DLL is missing or fails to load, loading fails explicitly instead of silently falling back.
+`ProtectIntegrity.dll` and `ProtectLicenseVault.dll` are written to `native\bin\x64\Release`. The C ABI, export names, buffer sizes, and the `-Dmcprotect.native.dir` load rules are in `DLL-INTEGRATION.md`.
+
+To opt into the DLLs, start the Java process with `-Dmcprotect.native.dir=<absolute DLL directory>`. Without that property the artifact verifier uses Java hashing. If the property is supplied and a DLL is missing or fails to load, loading fails explicitly instead of silently falling back.
 
 The local development DLLs are not Authenticode-signed. Before public distribution, sign them with the project's release certificate or include them in a signed payload and verify that payload before loading. Only point `mcprotect.native.dir` at a directory you control.
 

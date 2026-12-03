@@ -40,7 +40,7 @@
       <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;PROTECT_INTEGRITY_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(JdkRoot)\include;$(JdkRoot)\include\win32;$(ProjectDir)..\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
-    <Link><SubSystem>Windows</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation><AdditionalDependencies>Bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies><TargetMachine>MachineX64</TargetMachine></Link>
+    <Link><SubSystem>Windows</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation><AdditionalDependencies>Bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies><ModuleDefinitionFile>ProtectIntegrity.def</ModuleDefinitionFile><TargetMachine>MachineX64</TargetMachine></Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -48,7 +48,7 @@
       <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;PROTECT_INTEGRITY_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>$(JdkRoot)\include;$(JdkRoot)\include\win32;$(ProjectDir)..\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
-    <Link><SubSystem>Windows</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation><EnableCOMDATFolding>true</EnableCOMDATFolding><OptimizeReferences>true</OptimizeReferences><RandomizedBaseAddress>true</RandomizedBaseAddress><DataExecutionPrevention>true</DataExecutionPrevention><ControlFlowGuard>Guard</ControlFlowGuard><AdditionalDependencies>Bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies><TargetMachine>MachineX64</TargetMachine></Link>
+    <Link><SubSystem>Windows</SubSystem><GenerateDebugInformation>true</GenerateDebugInformation><EnableCOMDATFolding>true</EnableCOMDATFolding><OptimizeReferences>true</OptimizeReferences><RandomizedBaseAddress>true</RandomizedBaseAddress><DataExecutionPrevention>true</DataExecutionPrevention><ControlFlowGuard>Guard</ControlFlowGuard><AdditionalDependencies>Bcrypt.lib;%(AdditionalDependencies)</AdditionalDependencies><ModuleDefinitionFile>ProtectIntegrity.def</ModuleDefinitionFile><TargetMachine>MachineX64</TargetMachine></Link>
   </ItemDefinitionGroup>
   <ItemGroup><ClCompile Include="integrity.cpp" /><ClCompile Include="integrity_jni.cpp" /></ItemGroup>
   <ItemGroup><ClInclude Include="..\include\ProtectNativeApi.h" /></ItemGroup>

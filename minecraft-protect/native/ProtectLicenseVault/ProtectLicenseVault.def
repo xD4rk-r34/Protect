@@ -1,0 +1,7 @@
+LIBRARY ProtectLicenseVault
+EXPORTS
+    JNI_OnLoad
+    Java_ua_mcprotect_core_NativeLicenseVault_protect0
+    Java_ua_mcprotect_core_NativeLicenseVault_unprotect0
+    MP_ProtectLicenseToken
+    MP_UnprotectLicenseToken
