@@ -83,6 +83,7 @@ public final class ProtectGui {
         }
         registerFont("/fonts/jost-book.ttf");
         registerFont("/fonts/jost-medium.ttf");
+        registerFont("/fonts/inter-light.ttf");
         FontUIResource uiFont = new FontUIResource(interfaceFont(Font.PLAIN, 13f));
         UIManager.put("defaultFont", uiFont);
         UIManager.put("Label.font", uiFont);
@@ -120,6 +121,10 @@ public final class ProtectGui {
 
     static Font greetingFont(float size) {
         return new Font("Segoe UI Light", Font.PLAIN, Math.round(size));
+    }
+
+    static Font helloFont(float size) {
+        return new Font("Inter", Font.PLAIN, Math.round(size));
     }
 
     private void buildWindow() {
