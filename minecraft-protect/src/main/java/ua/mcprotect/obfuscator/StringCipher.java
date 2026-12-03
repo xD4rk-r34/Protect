@@ -12,10 +12,14 @@ import java.util.Base64;
 final class StringCipher {
     private static final int KEY_BYTES = 16;
     private static final int NONCE_BYTES = 12;
+    private static final int NONCE_PREFIX_BYTES = 8;
     private static final int GCM_TAG_BITS = 128;
+    private static final long MAX_NONCE_COUNTER = 0xFFFF_FFFFL;
 
     private final byte[] key;
-    private final SecureRandom random;
+    private final byte[] noncePrefix;
+    private long nonceCounter;
+    private boolean cleared;
 
     StringCipher(byte[] key, SecureRandom random) {
         if (key == null || key.length != KEY_BYTES) {
@@ -25,10 +29,14 @@ final class StringCipher {
             throw new IllegalArgumentException("A SecureRandom instance is required.");
         }
         this.key = key.clone();
-        this.random = random;
+        this.noncePrefix = new byte[NONCE_PREFIX_BYTES];
+        random.nextBytes(this.noncePrefix);
     }
 
-    EncryptedString encrypt(String value) throws GeneralSecurityException {
+    synchronized EncryptedString encrypt(String value) throws GeneralSecurityException {
+        if (cleared) {
+            throw new IllegalStateException("String cipher has already been cleared.");
+        }
         if (value == null) {
             throw new IllegalArgumentException("String value must not be null.");
         }
@@ -38,8 +46,7 @@ final class StringCipher {
         byte[] encrypted = null;
         try {
             plaintext = value.getBytes(StandardCharsets.UTF_8);
-            nonce = new byte[NONCE_BYTES];
-            random.nextBytes(nonce);
+            nonce = nextNonce();
 
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"),
@@ -57,8 +64,27 @@ final class StringCipher {
         }
     }
 
-    void clear() {
-        Arrays.fill(key, (byte) 0);
+    synchronized void clear() {
+        if (!cleared) {
+            Arrays.fill(key, (byte) 0);
+            Arrays.fill(noncePrefix, (byte) 0);
+            nonceCounter = 0;
+            cleared = true;
+        }
+    }
+
+    private byte[] nextNonce() throws GeneralSecurityException {
+        if (nonceCounter > MAX_NONCE_COUNTER) {
+            throw new GeneralSecurityException("AES-GCM nonce space exhausted for this key.");
+        }
+        byte[] nonce = new byte[NONCE_BYTES];
+        System.arraycopy(noncePrefix, 0, nonce, 0, NONCE_PREFIX_BYTES);
+        long counter = nonceCounter++;
+        for (int index = NONCE_BYTES - 1; index >= NONCE_PREFIX_BYTES; index--) {
+            nonce[index] = (byte) counter;
+            counter >>>= Byte.SIZE;
+        }
+        return nonce;
     }
 
     record EncryptedString(String ciphertext, String nonce) {
