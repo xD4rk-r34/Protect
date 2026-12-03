@@ -104,13 +104,20 @@ final class StringVaultGenerator implements Opcodes {
                 "(Ljava/lang/String;)Ljavax/crypto/Cipher;", false);
         mv.visitVarInsn(ASTORE, 4);
 
+        // Reconstruct the AES key only for this decrypt operation, then erase
+        // the temporary byte array after SecretKeySpec has copied it.
+        mv.visitMethodInsn(INVOKESTATIC, owner, "k", "()[B", false);
+        mv.visitVarInsn(ASTORE, 9);
         mv.visitTypeInsn(NEW, "javax/crypto/spec/SecretKeySpec");
         mv.visitInsn(DUP);
-        mv.visitMethodInsn(INVOKESTATIC, owner, "k", "()[B", false);
+        mv.visitVarInsn(ALOAD, 9);
         mv.visitLdcInsn("AES");
         mv.visitMethodInsn(INVOKESPECIAL, "javax/crypto/spec/SecretKeySpec", "<init>",
                 "([BLjava/lang/String;)V", false);
         mv.visitVarInsn(ASTORE, 5);
+        mv.visitVarInsn(ALOAD, 9);
+        mv.visitInsn(ICONST_0);
+        mv.visitMethodInsn(INVOKESTATIC, "java/util/Arrays", "fill", "([BB)V", false);
 
         mv.visitTypeInsn(NEW, "javax/crypto/spec/GCMParameterSpec");
         mv.visitInsn(DUP);
@@ -136,6 +143,13 @@ final class StringVaultGenerator implements Opcodes {
         mv.visitFieldInsn(GETSTATIC, "java/nio/charset/StandardCharsets", "UTF_8", "Ljava/nio/charset/Charset;");
         mv.visitMethodInsn(INVOKESPECIAL, "java/lang/String", "<init>",
                 "([BLjava/nio/charset/Charset;)V", false);
+        mv.visitVarInsn(ASTORE, 8);
+        // The String constructor copies the decoded bytes; erase the temporary
+        // plaintext buffer while preserving the original interned-String behavior.
+        mv.visitVarInsn(ALOAD, 7);
+        mv.visitInsn(ICONST_0);
+        mv.visitMethodInsn(INVOKESTATIC, "java/util/Arrays", "fill", "([BB)V", false);
+        mv.visitVarInsn(ALOAD, 8);
         mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "intern", "()Ljava/lang/String;", false);
         mv.visitVarInsn(ASTORE, 8);
 
