@@ -123,7 +123,8 @@ struct TaskbarSurface {
 };
 
 TaskbarSurface gTaskbarSurface;
-constexpr float kMsdfRangeTexels = 4.0f;
+// Distance encoded across this many texels of the 256px icon field.
+constexpr float kMsdfRangeTexels = 12.0f;
 
 void RefreshTaskbar();
 void PositionTaskbar();
@@ -242,9 +243,8 @@ void LoadTaskbarIcons() {
     static constexpr std::array<const wchar_t*, 6> filenames = {
         L"protect.png", L"details.png", L"settings.png", L"choose-jar.png", L"output.png", L"map.png"
     };
-    // The MSDF is generated from these supplied PNGs. Sampling their alpha
-    // keeps partial coverage and cutouts (the shield keyhole, the three
-    // details slots, the gear bore, and the info mark).
+    // Source PNGs stay beside the app. The toolbar samples the smooth MSDF
+    // made from these same icons, so the 24px raster is not drawn directly.
     static constexpr std::array<const wchar_t*, 6> sourceFilenames = {
         L"security-safe.png", L"more-square.png", L"setting-2.png",
         L"info-circle.png", L"folder-open.png", L"location.png"
@@ -533,7 +533,7 @@ void DrawBackdrop(Graphics& graphics, int width, int height) {
     graphics.FillRectangle(&base, 0, 0, width, height);
 }
 
-void DrawMsdfIcon(Graphics& graphics, int index, float centerX, float top, Color color);
+void DrawMsdfIcon(Graphics& graphics, int index, float centerX, float top, Color color, float iconSize);
 
 void DrawWordmark(Graphics& graphics, float x = 24, float y = 24) {
     FillRound(graphics, R(x, y, 38, 38), kInk, 10);
@@ -564,12 +564,14 @@ void DrawSmoothLabel(Graphics& graphics, const std::wstring& value, const RectF&
     graphics.FillPath(&brush, &path);
 }
 
-void DrawMsdfIcon(Graphics& graphics, int index, float centerX, float top, Color color) {
+void DrawMsdfIcon(Graphics& graphics, int index, float centerX, float top, Color color, float iconSize) {
     if (index < 0 || index >= static_cast<int>(gTaskbarIcons.size())) return;
     const MsdfIcon& source = gTaskbarIcons[static_cast<size_t>(index)];
     if (source.width <= 0 || source.height <= 0 || source.pixels.empty()) return;
 
-    constexpr int size = 24;
+    const int size = std::max(16, static_cast<int>(std::lround(iconSize)));
+    constexpr int supersample = 3;
+    const int samples = size * supersample;
     Bitmap icon(size, size, PixelFormat32bppPARGB);
     Rect bounds(0, 0, size, size);
     BitmapData output{};
@@ -591,26 +593,11 @@ void DrawMsdfIcon(Graphics& graphics, int index, float centerX, float top, Color
         const float lower = value(x0, y1) + (value(x1, y1) - value(x0, y1)) * tx;
         return upper + (lower - upper) * ty;
     };
-    auto materialAlpha = [&](float x, float y) {
-        if (source.sourceWidth <= 0 || source.sourceHeight <= 0 || source.sourceMask.empty()) return 255.0f;
-        const int cx = static_cast<int>(std::round(x));
-        const int cy = static_cast<int>(std::round(y));
-        float maxAlpha = 0.0f;
-        for (int oy = -1; oy <= 1; ++oy) {
-            for (int ox = -1; ox <= 1; ++ox) {
-                const int px = std::clamp(cx + ox, 0, source.sourceWidth - 1);
-                const int py = std::clamp(cy + oy, 0, source.sourceHeight - 1);
-                maxAlpha = std::max(maxAlpha, static_cast<float>(source.sourceMask[static_cast<size_t>(py) * source.sourceWidth + px]));
-            }
-        }
-        return maxAlpha;
-    };
-
-    for (int y = 0; y < size; ++y) {
-        BYTE* row = static_cast<BYTE*>(output.Scan0) + y * output.Stride;
-        for (int x = 0; x < size; ++x) {
-            const float sourceX = (x + 0.5f) * source.width / size - 0.5f;
-            const float sourceY = (y + 0.5f) * source.height / size - 0.5f;
+    std::vector<float> coverage(static_cast<size_t>(samples) * samples);
+    for (int y = 0; y < samples; ++y) {
+        for (int x = 0; x < samples; ++x) {
+            const float sourceX = (x + 0.5f) * source.width / samples - 0.5f;
+            const float sourceY = (y + 0.5f) * source.height / samples - 0.5f;
             std::array<float, 3> channels = {
                 sampleChannel(sourceX, sourceY, 0),
                 sampleChannel(sourceX, sourceY, 1),
@@ -618,11 +605,21 @@ void DrawMsdfIcon(Graphics& graphics, int index, float centerX, float top, Color
             };
             std::sort(channels.begin(), channels.end());
             const float signedDistance = (channels[1] - 127.5f) * (kMsdfRangeTexels / 255.0f);
-            const float msdfCoverage = std::clamp(0.5f + signedDistance * size / static_cast<float>(source.width), 0.0f, 1.0f);
-            const float maskX = source.sourceWidth > 0 ? (x + 0.5f) * source.sourceWidth / size - 0.5f : 0.0f;
-            const float maskY = source.sourceHeight > 0 ? (y + 0.5f) * source.sourceHeight / size - 0.5f : 0.0f;
-            const float coverage = std::clamp(msdfCoverage * materialAlpha(maskX, maskY) / 255.0f, 0.0f, 1.0f);
-            const BYTE alpha = static_cast<BYTE>(std::lround(coverage * color.GetA()));
+            const float screenDistance = signedDistance * static_cast<float>(samples) / static_cast<float>(source.width);
+            coverage[static_cast<size_t>(y) * samples + x] = std::clamp(screenDistance + 0.5f, 0.0f, 1.0f);
+        }
+    }
+
+    for (int y = 0; y < size; ++y) {
+        BYTE* row = static_cast<BYTE*>(output.Scan0) + y * output.Stride;
+        for (int x = 0; x < size; ++x) {
+            float sum = 0.0f;
+            for (int oy = 0; oy < supersample; ++oy) {
+                const float* sampleRow = coverage.data() + (static_cast<size_t>(y) * supersample + oy) * samples;
+                for (int ox = 0; ox < supersample; ++ox) sum += sampleRow[static_cast<size_t>(x) * supersample + ox];
+            }
+            const float covered = sum / static_cast<float>(supersample * supersample);
+            const BYTE alpha = static_cast<BYTE>(std::lround(covered * color.GetA()));
             BYTE* pixel = row + x * 4;
             pixel[0] = static_cast<BYTE>(color.GetB() * alpha / 255);
             pixel[1] = static_cast<BYTE>(color.GetG() * alpha / 255);
@@ -639,7 +636,7 @@ void DrawMsdfIcon(Graphics& graphics, int index, float centerX, float top, Color
 }
 
 void DrawTaskbarIcon(Graphics& graphics, int index, float centerX, float top, Color color) {
-    DrawMsdfIcon(graphics, index, centerX, top, color);
+    DrawMsdfIcon(graphics, index, centerX, top, color, 32.0f);
 }
 
 void DrawTaskbar(Graphics& graphics, int width, int height) {
@@ -660,8 +657,8 @@ void DrawTaskbar(Graphics& graphics, int width, int height) {
             labelColor = Color(155, 159, 168, 178);
         }
         const float centerX = x + slotWidth * 0.5f;
-        DrawTaskbarIcon(graphics, i, centerX, item.Y + 8, iconColor);
-        DrawSmoothLabel(graphics, labels[i], R(item.X + 1, item.Y + 34, item.Width - 2, 26), 13.0f, labelColor);
+        DrawTaskbarIcon(graphics, i, centerX, item.Y + 5, iconColor);
+        DrawSmoothLabel(graphics, labels[i], R(item.X + 1, item.Y + 38, item.Width - 2, 24), 13.0f, labelColor);
     }
 }
 
@@ -887,12 +884,12 @@ void DrawResourcePreview(Graphics& graphics, const RectF& rect) {
     FillRound(graphics, rect, kRaised, 12);
     StrokeRound(graphics, rect, Color(255, 232, 232, 236), 12);
     Text(graphics, L"Before", R(rect.X + 14, rect.Y + 12, rect.Width - 28, 18), 11, kMuted);
-    DrawMsdfIcon(graphics, 1, rect.X + 26.5f, rect.Y + 37, kMuted);
+    DrawMsdfIcon(graphics, 1, rect.X + 26.5f, rect.Y + 36, kMuted, 22.0f);
     Text(graphics, L"VisualModule.class", R(rect.X + 45, rect.Y + 37, rect.Width - 58, 25), 12, kSecondary,
          false, StringAlignmentNear);
     DrawRule(graphics, rect.X + 14, rect.Y + 72, rect.X + rect.Width - 14);
     Text(graphics, L"After", R(rect.X + 14, rect.Y + 81, rect.Width - 28, 18), 11, kMuted);
-    DrawMsdfIcon(graphics, 0, rect.X + 26.5f, rect.Y + 105, kBlue);
+    DrawMsdfIcon(graphics, 0, rect.X + 26.5f, rect.Y + 104, kBlue, 22.0f);
     Text(graphics, L"a/b.class", R(rect.X + 45, rect.Y + 105, rect.Width - 58, 25), 12, kInk,
          false, StringAlignmentNear);
     DrawRule(graphics, rect.X + 14, rect.Y + 140, rect.X + rect.Width - 14);
@@ -918,7 +915,7 @@ void DrawProtectTab(Graphics& graphics, int width, int height) {
     RectF drop = R(main.X + 24, main.Y + 82, main.Width - 48, 112);
     FillRound(graphics, drop, kRaised, 12);
     StrokeRound(graphics, drop, Color(255, 218, 218, 223), 12);
-    DrawMsdfIcon(graphics, 3, drop.X + 29, drop.Y + 34, kMuted);
+    DrawMsdfIcon(graphics, 3, drop.X + 30, drop.Y + 32, kMuted, 26.0f);
     Text(graphics, g.input.empty() ? L"Drop a JAR to select it" : BaseName(g.input),
          R(drop.X + 50, drop.Y + 20, drop.Width - 190, 25), 14, kInk, false, StringAlignmentNear);
     Text(graphics, g.input.empty() ? L"Files stay on this computer." : TruncatePath(g.input, 48),
