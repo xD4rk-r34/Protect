@@ -52,6 +52,7 @@ public final class NativeSmoke {
             } catch (java.security.GeneralSecurityException expected) {
                 // Tampering must fail closed.
             }
+            checkLicenseBoundaries();
             Arrays.fill(token, (byte) 0);
             Arrays.fill(restored, (byte) 0);
             Arrays.fill(protectedToken, (byte) 0);
@@ -59,6 +60,62 @@ public final class NativeSmoke {
         } finally {
             Files.deleteIfExists(file);
         }
+    }
+
+    private static void checkLicenseBoundaries() throws Exception {
+        rejectLicense(() -> NativeLicenseVault.protect(null));
+        rejectLicense(() -> NativeLicenseVault.protect(new byte[0]));
+        rejectLicense(() -> NativeLicenseVault.protect(new byte[64 * 1024 + 1]));
+        rejectLicense(() -> NativeLicenseVault.unprotect(null));
+        rejectLicense(() -> NativeLicenseVault.unprotect(new byte[0]));
+        rejectLicense(() -> NativeLicenseVault.unprotect(new byte[64 * 1024 + 4096 + 1]));
+        rejectLicense(() -> NativeLicenseVault.unprotect(new byte[64 * 1024]));
+
+        byte[] one = new byte[] {7};
+        byte[] oneProtected = NativeLicenseVault.protect(one);
+        if (!Arrays.equals(one, NativeLicenseVault.unprotect(oneProtected))) {
+            throw new AssertionError("One-byte DPAPI round-trip failed.");
+        }
+
+        // JNI still refuses a protected blob above 64 KiB. 60 KiB stays under that
+        // input cap on current Windows DPAPI while exercising a large token.
+        byte[] large = new byte[60 * 1024];
+        Arrays.fill(large, (byte) 0x5a);
+        byte[] largeProtected = NativeLicenseVault.protect(large);
+        if (largeProtected.length == 0 || largeProtected.length > 64 * 1024) {
+            throw new AssertionError("60 KiB token produced an unexpected DPAPI blob.");
+        }
+        if (!Arrays.equals(large, NativeLicenseVault.unprotect(largeProtected))) {
+            throw new AssertionError("60 KiB DPAPI round-trip failed.");
+        }
+
+        byte[] maximum = new byte[64 * 1024];
+        Arrays.fill(maximum, (byte) 0x3c);
+        byte[] maximumProtected = NativeLicenseVault.protect(maximum);
+        if (maximumProtected.length <= maximum.length
+                || maximumProtected.length > 64 * 1024 + 4096) {
+            throw new AssertionError("64 KiB token produced a DPAPI blob outside the C API limit.");
+        }
+        Arrays.fill(one, (byte) 0);
+        Arrays.fill(oneProtected, (byte) 0);
+        Arrays.fill(large, (byte) 0);
+        Arrays.fill(largeProtected, (byte) 0);
+        Arrays.fill(maximum, (byte) 0);
+        Arrays.fill(maximumProtected, (byte) 0);
+    }
+
+    private static void rejectLicense(LicenseCall call) throws Exception {
+        try {
+            call.run();
+        } catch (java.security.GeneralSecurityException expected) {
+            return;
+        }
+        throw new AssertionError("License boundary was accepted.");
+    }
+
+    @FunctionalInterface
+    private interface LicenseCall {
+        void run() throws Exception;
     }
 
     private static void verifySignedArtifactWithNativeHash(Path file) throws Exception {

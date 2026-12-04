@@ -3,27 +3,71 @@
 #include <Windows.h>
 #include <dpapi.h>
 
+#include <cstdint>
 #include <cstring>
-#include <limits>
 
 #pragma comment(lib, "Crypt32.lib")
 
 namespace {
-constexpr std::uint32_t kMaxTokenLength = 64 * 1024;
-constexpr std::uint32_t kMaxProtectedTokenLength = kMaxTokenLength + 4096;
-// Context binding, not a secret. The authenticity of the token must be checked by the caller.
+constexpr std::uint32_t kMaxTokenLength = MP_MAX_LICENSE_TOKEN_BYTES;
+constexpr std::uint32_t kMaxProtectedTokenLength = MP_MAX_PROTECTED_TOKEN_BYTES;
+// Context binding, not a secret. The caller still has to verify the token.
 constexpr BYTE kEntropy[] = {
     'M','C','P','r','o','t','e','c','t','-','L','i','c','e','n','s','e','-','v','1'
 };
 
+// Buffer contract, unchanged result codes:
+// output_length is required. A null input, an empty input, or a null output
+// paired with a non-zero capacity is MP_INVALID_ARGUMENT.
+// output == nullptr and output_capacity == 0 asks for the size. A non-null
+// output shorter than the DPAPI result does too. Both return
+// MP_BUFFER_TOO_SMALL, store the required size, and do not write a token.
+// Input, output, and the output_length object must not overlap. Overlap is
+// MP_INVALID_ARGUMENT and nothing is written. Every other result stores a
+// length when output_length does not overlap those buffers: zero after
+// MP_INVALID_ARGUMENT, MP_SIZE_LIMIT, or MP_DPAPI_FAILED, and the written
+// byte count after MP_OK. Caller buffers are left unchanged unless the
+// result is MP_OK.
+bool ranges_overlap(std::uintptr_t left, std::size_t left_length,
+                    std::uintptr_t right, std::size_t right_length) {
+    if (left_length == 0 || right_length == 0) return false;
+    if (left_length > UINTPTR_MAX - left || right_length > UINTPTR_MAX - right) return true;
+    return left < right + right_length && right < left + left_length;
+}
+
+bool length_overlaps(const std::uint32_t* output_length, const std::uint8_t* input,
+                     std::uint32_t input_length, const std::uint8_t* output,
+                     std::uint32_t output_capacity) {
+    const auto length_at = reinterpret_cast<std::uintptr_t>(output_length);
+    const auto input_at = reinterpret_cast<std::uintptr_t>(input);
+    if (ranges_overlap(length_at, sizeof(*output_length), input_at, input_length)) return true;
+    if (output == nullptr || output_capacity == 0) return false;
+    return ranges_overlap(length_at, sizeof(*output_length),
+                          reinterpret_cast<std::uintptr_t>(output), output_capacity);
+}
+
+bool length_overlaps_output(const std::uint32_t* output_length, const std::uint8_t* output,
+                            std::uint32_t output_capacity) {
+    if (output == nullptr || output_capacity == 0) return false;
+    return ranges_overlap(reinterpret_cast<std::uintptr_t>(output_length), sizeof(*output_length),
+                          reinterpret_cast<std::uintptr_t>(output), output_capacity);
+}
+
 MP_Result transform_token(const std::uint8_t* input, std::uint32_t input_length,
                           std::uint8_t* output, std::uint32_t output_capacity,
                           std::uint32_t* output_length, bool protect) {
-    if (output_length != nullptr) *output_length = 0;
-    if (input == nullptr || input_length == 0 || output_length == nullptr
-        || (output == nullptr && output_capacity != 0)) {
-        return MP_INVALID_ARGUMENT;
-    }
+    if (output_length == nullptr) return MP_INVALID_ARGUMENT;
+    const bool input_usable = input != nullptr && input_length > 0;
+    const bool length_overlap = input_usable
+        ? length_overlaps(output_length, input, input_length, output, output_capacity)
+        : length_overlaps_output(output_length, output, output_capacity);
+    const bool buffers_overlap = input_usable && output != nullptr && output_capacity > 0
+        && ranges_overlap(reinterpret_cast<std::uintptr_t>(input), input_length,
+                          reinterpret_cast<std::uintptr_t>(output), output_capacity);
+    if (buffers_overlap || length_overlap) return MP_INVALID_ARGUMENT;
+
+    *output_length = 0;
+    if (!input_usable || (output == nullptr && output_capacity != 0)) return MP_INVALID_ARGUMENT;
     if (input_length > (protect ? kMaxTokenLength : kMaxProtectedTokenLength)) {
         return MP_SIZE_LIMIT;
     }
