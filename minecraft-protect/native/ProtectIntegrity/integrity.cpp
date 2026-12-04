@@ -4,15 +4,16 @@
 #include <bcrypt.h>
 
 #include <array>
-#include <limits>
+#include <string>
 #include <vector>
 
 #pragma comment(lib, "Bcrypt.lib")
 
 namespace {
-constexpr ULONG kDigestLength = 32;
-constexpr std::uint32_t kHexLength = kDigestLength * 2;
+constexpr ULONG kDigestLength = MP_SHA256_DIGEST_BYTES;
+constexpr std::uint32_t kHexLength = MP_SHA256_HEX_LENGTH;
 constexpr DWORD kChunkSize = 64 * 1024;
+constexpr std::size_t kMaxPathChars = 32767;
 constexpr char kHex[] = "0123456789abcdef";
 
 class AlgorithmHandle final {
@@ -57,14 +58,42 @@ private:
     HANDLE value_;
 };
 
-MP_Result compute_digest(const wchar_t* path, std::array<UCHAR, kDigestLength>& digest) {
-    if (path == nullptr || path[0] == L'\0') {
+MP_Result open_path(const wchar_t* path, std::wstring& opened) {
+    if (path == nullptr) return MP_INVALID_ARGUMENT;
+    const std::size_t length = wcsnlen(path, kMaxPathChars + 1);
+    if (length == 0 || length > kMaxPathChars) return MP_INVALID_ARGUMENT;
+    const bool already_extended = length >= 4 && path[0] == L'\\' && path[1] == L'\\'
+        && path[2] == L'?' && path[3] == L'\\';
+    const bool unc = length >= 2 && path[0] == L'\\' && path[1] == L'\\';
+    const bool drive = length >= 3 && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/');
+    if (!already_extended && length >= MAX_PATH && (unc || drive)) {
+        opened = unc ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+        opened.append(unc ? path + 2 : path);
+        for (wchar_t& ch : opened) {
+            if (ch == L'/') ch = L'\\';
+        }
+    } else if (!already_extended && length >= MAX_PATH) {
         return MP_INVALID_ARGUMENT;
+    } else {
+        opened.assign(path, length);
     }
+    return MP_OK;
+}
 
-    FileHandle file(CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+MP_Result compute_digest(const wchar_t* path, std::array<UCHAR, kDigestLength>& digest) {
+    std::wstring opened;
+    const MP_Result opened_result = open_path(path, opened);
+    if (opened_result != MP_OK) return opened_result;
+
+    FileHandle file(CreateFileW(opened.c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
         FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     if (file.get() == INVALID_HANDLE_VALUE) {
+        const DWORD attributes = GetFileAttributesW(opened.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES
+            && (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) {
+            return MP_UNSUPPORTED_FILE;
+        }
         return MP_FILE_OPEN_FAILED;
     }
 
@@ -123,7 +152,11 @@ MP_Result compute_digest(const wchar_t* path, std::array<UCHAR, kDigestLength>& 
     const NTSTATUS finish_status = BCryptFinishHash(hash.get(), digest.data(), kDigestLength, 0);
     SecureZeroMemory(hash_object.data(), hash_object.size());
     SecureZeroMemory(chunk.data(), chunk.size());
-    return BCRYPT_SUCCESS(finish_status) ? MP_OK : MP_CRYPTO_FAILED;
+    if (!BCRYPT_SUCCESS(finish_status)) {
+        SecureZeroMemory(digest.data(), digest.size());
+        return MP_CRYPTO_FAILED;
+    }
+    return MP_OK;
 }
 
 int hex_value(unsigned char value) {
@@ -135,7 +168,7 @@ int hex_value(unsigned char value) {
 } // namespace
 
 MP_Result __cdecl MP_Sha256FileW(const wchar_t* path, char* output_hex, std::uint32_t output_capacity) {
-    if (output_hex == nullptr || output_capacity < kHexLength + 1) {
+    if (output_hex == nullptr || output_capacity < MP_SHA256_HEX_CAPACITY) {
         return MP_INVALID_ARGUMENT;
     }
     output_hex[0] = '\0';
