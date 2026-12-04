@@ -53,6 +53,30 @@ bool length_overlaps_output(const std::uint32_t* output_length, const std::uint8
                           reinterpret_cast<std::uintptr_t>(output), output_capacity);
 }
 
+// CryptProtectData / CryptUnprotectData allocate the output with LocalAlloc.
+// The description out-parameter is not requested, so there is no second allocation.
+// The entropy blob points at static bytes and must not be freed.
+bool release_output_blob(DATA_BLOB& blob) {
+    if (blob.pbData == nullptr) {
+        blob.cbData = 0;
+        return true;
+    }
+    BYTE* data = blob.pbData;
+    const DWORD claimed = blob.cbData;
+    blob.pbData = nullptr;
+    blob.cbData = 0;
+
+    SIZE_T wipe = 0;
+    const SIZE_T allocated = LocalSize(data);
+    if (allocated > 0) {
+        wipe = allocated;
+    } else if (claimed > 0 && claimed <= kMaxProtectedTokenLength) {
+        wipe = claimed;
+    }
+    if (wipe > 0) SecureZeroMemory(data, wipe);
+    return LocalFree(data) == nullptr;
+}
+
 MP_Result transform_token(const std::uint8_t* input, std::uint32_t input_length,
                           std::uint8_t* output, std::uint32_t output_capacity,
                           std::uint32_t* output_length, bool protect) {
@@ -88,22 +112,22 @@ MP_Result transform_token(const std::uint8_t* input, std::uint32_t input_length,
     const std::uint32_t max_output = protect ? kMaxProtectedTokenLength : kMaxTokenLength;
     if (!succeeded || output_blob.pbData == nullptr || output_blob.cbData == 0
         || output_blob.cbData > max_output) {
-        if (output_blob.pbData != nullptr) {
-            SecureZeroMemory(output_blob.pbData, output_blob.cbData);
-            LocalFree(output_blob.pbData);
-        }
+        release_output_blob(output_blob);
         return MP_DPAPI_FAILED;
     }
 
-    *output_length = output_blob.cbData;
-    if (output == nullptr || output_capacity < output_blob.cbData) {
-        SecureZeroMemory(output_blob.pbData, output_blob.cbData);
-        LocalFree(output_blob.pbData);
+    const DWORD produced = output_blob.cbData;
+    if (output == nullptr || output_capacity < produced) {
+        if (!release_output_blob(output_blob)) return MP_DPAPI_FAILED;
+        *output_length = produced;
         return MP_BUFFER_TOO_SMALL;
     }
-    std::memcpy(output, output_blob.pbData, output_blob.cbData);
-    SecureZeroMemory(output_blob.pbData, output_blob.cbData);
-    LocalFree(output_blob.pbData);
+    std::memcpy(output, output_blob.pbData, produced);
+    if (!release_output_blob(output_blob)) {
+        SecureZeroMemory(output, produced);
+        return MP_DPAPI_FAILED;
+    }
+    *output_length = produced;
     return MP_OK;
 }
 }
