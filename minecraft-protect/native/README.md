@@ -18,7 +18,7 @@ Open `ProtectNative.sln` in Visual Studio and build `Release | x64`. Set `JdkRoo
 ```powershell
 & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" `
   native\ProtectNative.sln /m /p:Configuration=Release /p:Platform=x64 `
-  /p:JdkRoot="C:\Program Files\Java\jdk-21"
+  /p:JdkRoot="C:\Program Files\Java\jdk-21.0.12.1"
 ```
 
 The DLLs are written to `native\bin\x64\Release`. To opt into them, start the Java process with `-Dmcprotect.native.dir=<absolute DLL directory>`. Without that property the artifact verifier uses Java hashing. If the property is supplied and a DLL is missing or fails to load, loading fails explicitly instead of silently falling back.
