@@ -77,18 +77,6 @@ public final class NativeSmoke {
             throw new AssertionError("One-byte DPAPI round-trip failed.");
         }
 
-        // JNI still refuses a protected blob above 64 KiB. 60 KiB stays under that
-        // input cap on current Windows DPAPI while exercising a large token.
-        byte[] large = new byte[60 * 1024];
-        Arrays.fill(large, (byte) 0x5a);
-        byte[] largeProtected = NativeLicenseVault.protect(large);
-        if (largeProtected.length == 0 || largeProtected.length > 64 * 1024) {
-            throw new AssertionError("60 KiB token produced an unexpected DPAPI blob.");
-        }
-        if (!Arrays.equals(large, NativeLicenseVault.unprotect(largeProtected))) {
-            throw new AssertionError("60 KiB DPAPI round-trip failed.");
-        }
-
         byte[] maximum = new byte[64 * 1024];
         Arrays.fill(maximum, (byte) 0x3c);
         byte[] maximumProtected = NativeLicenseVault.protect(maximum);
@@ -96,12 +84,22 @@ public final class NativeSmoke {
                 || maximumProtected.length > 64 * 1024 + 4096) {
             throw new AssertionError("64 KiB token produced a DPAPI blob outside the C API limit.");
         }
-        Arrays.fill(one, (byte) 0);
-        Arrays.fill(oneProtected, (byte) 0);
-        Arrays.fill(large, (byte) 0);
-        Arrays.fill(largeProtected, (byte) 0);
-        Arrays.fill(maximum, (byte) 0);
-        Arrays.fill(maximumProtected, (byte) 0);
+        if (!Arrays.equals(maximum, NativeLicenseVault.unprotect(maximumProtected))) {
+            throw new AssertionError("64 KiB DPAPI round-trip failed.");
+        }
+        try {
+            NativeLicenseVault.unprotect(new byte[64 * 1024 + 1]);
+        } catch (java.security.GeneralSecurityException expected) {
+            if (expected.getMessage() == null || !expected.getMessage().contains("unlock")) {
+                throw new AssertionError("Blob above 64 KiB did not reach DPAPI: " + expected.getMessage());
+            }
+            Arrays.fill(one, (byte) 0);
+            Arrays.fill(oneProtected, (byte) 0);
+            Arrays.fill(maximum, (byte) 0);
+            Arrays.fill(maximumProtected, (byte) 0);
+            return;
+        }
+        throw new AssertionError("Garbage protected blob above 64 KiB was accepted.");
     }
 
     private static void rejectLicense(LicenseCall call) throws Exception {
