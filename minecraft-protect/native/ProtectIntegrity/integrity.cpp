@@ -18,13 +18,15 @@ constexpr char kHex[] = "0123456789abcdef";
 
 class AlgorithmHandle final {
 public:
-    ~AlgorithmHandle() {
-        if (value_ != nullptr) {
-            BCryptCloseAlgorithmProvider(value_, 0);
-        }
-    }
-    BCRYPT_ALG_HANDLE* out() { return &value_; }
+    ~AlgorithmHandle() { close(); }
+    void adopt(BCRYPT_ALG_HANDLE value) { value_ = value; }
     BCRYPT_ALG_HANDLE get() const { return value_; }
+    NTSTATUS close() {
+        if (value_ == nullptr) return 0;
+        const BCRYPT_ALG_HANDLE handle = value_;
+        value_ = nullptr;
+        return BCryptCloseAlgorithmProvider(handle, 0);
+    }
 
 private:
     BCRYPT_ALG_HANDLE value_ = nullptr;
@@ -32,13 +34,15 @@ private:
 
 class HashHandle final {
 public:
-    ~HashHandle() {
-        if (value_ != nullptr) {
-            BCryptDestroyHash(value_);
-        }
-    }
-    BCRYPT_HASH_HANDLE* out() { return &value_; }
+    ~HashHandle() { close(); }
+    void adopt(BCRYPT_HASH_HANDLE value) { value_ = value; }
     BCRYPT_HASH_HANDLE get() const { return value_; }
+    NTSTATUS close() {
+        if (value_ == nullptr) return 0;
+        const BCRYPT_HASH_HANDLE handle = value_;
+        value_ = nullptr;
+        return BCryptDestroyHash(handle);
+    }
 
 private:
     BCRYPT_HASH_HANDLE value_ = nullptr;
@@ -47,12 +51,14 @@ private:
 class FileHandle final {
 public:
     explicit FileHandle(HANDLE value) : value_(value) {}
-    ~FileHandle() {
-        if (value_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(value_);
-        }
-    }
+    ~FileHandle() { close(); }
     HANDLE get() const { return value_; }
+    bool close() {
+        if (value_ == INVALID_HANDLE_VALUE) return true;
+        const HANDLE handle = value_;
+        value_ = INVALID_HANDLE_VALUE;
+        return CloseHandle(handle) != FALSE;
+    }
 
 private:
     HANDLE value_;
@@ -66,18 +72,27 @@ MP_Result open_path(const wchar_t* path, std::wstring& opened) {
         && path[2] == L'?' && path[3] == L'\\';
     const bool unc = length >= 2 && path[0] == L'\\' && path[1] == L'\\';
     const bool drive = length >= 3 && path[1] == L':' && (path[2] == L'\\' || path[2] == L'/');
-    if (!already_extended && length >= MAX_PATH && (unc || drive)) {
-        opened = unc ? L"\\\\?\\UNC\\" : L"\\\\?\\";
-        opened.append(unc ? path + 2 : path);
-        for (wchar_t& ch : opened) {
-            if (ch == L'/') ch = L'\\';
+    try {
+        if (!already_extended && length >= MAX_PATH && (unc || drive)) {
+            opened = unc ? L"\\\\?\\UNC\\" : L"\\\\?\\";
+            opened.append(unc ? path + 2 : path);
+            for (wchar_t& ch : opened) {
+                if (ch == L'/') ch = L'\\';
+            }
+        } else if (!already_extended && length >= MAX_PATH) {
+            return MP_INVALID_ARGUMENT;
+        } else {
+            opened.assign(path, length);
         }
-    } else if (!already_extended && length >= MAX_PATH) {
-        return MP_INVALID_ARGUMENT;
-    } else {
-        opened.assign(path, length);
+    } catch (...) {
+        return MP_FILE_OPEN_FAILED;
     }
     return MP_OK;
+}
+
+bool rejected_file(const FILE_ATTRIBUTE_TAG_INFO& attributes) {
+    return (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0
+        || attributes.ReparseTag != 0;
 }
 
 MP_Result compute_digest(const wchar_t* path, std::array<UCHAR, kDigestLength>& digest) {
@@ -98,14 +113,46 @@ MP_Result compute_digest(const wchar_t* path, std::array<UCHAR, kDigestLength>& 
     }
 
     FILE_ATTRIBUTE_TAG_INFO attributes{};
-    if (!GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &attributes, sizeof(attributes))
-        || (attributes.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0
-        || GetFileType(file.get()) != FILE_TYPE_DISK) {
+    const BOOL got_attributes = GetFileInformationByHandleEx(
+        file.get(), FileAttributeTagInfo, &attributes, sizeof(attributes));
+    if (!got_attributes) {
+        BY_HANDLE_FILE_INFORMATION fallback{};
+        if (!GetFileInformationByHandle(file.get(), &fallback)) {
+            file.close();
+            return MP_FILE_OPEN_FAILED;
+        }
+        attributes.FileAttributes = fallback.dwFileAttributes;
+        attributes.ReparseTag = 0;
+    }
+    const DWORD file_type = GetFileType(file.get());
+    if (file_type == FILE_TYPE_UNKNOWN && GetLastError() != NO_ERROR) {
+        file.close();
+        return MP_FILE_OPEN_FAILED;
+    }
+    if (rejected_file(attributes) || file_type != FILE_TYPE_DISK) {
+        file.close();
         return MP_UNSUPPORTED_FILE;
     }
 
     AlgorithmHandle algorithm;
-    if (!BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(algorithm.out(), BCRYPT_SHA256_ALGORITHM, nullptr, 0))) {
+    BCRYPT_ALG_HANDLE algorithm_raw = nullptr;
+    const NTSTATUS open_status = BCryptOpenAlgorithmProvider(
+        &algorithm_raw, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
+    if (!BCRYPT_SUCCESS(open_status) || algorithm_raw == nullptr) {
+        if (algorithm_raw != nullptr) BCryptCloseAlgorithmProvider(algorithm_raw, 0);
+        file.close();
+        return MP_CRYPTO_FAILED;
+    }
+    algorithm.adopt(algorithm_raw);
+
+    ULONG hash_length = 0;
+    ULONG hash_length_read = 0;
+    if (!BCRYPT_SUCCESS(BCryptGetProperty(algorithm.get(), BCRYPT_HASH_LENGTH,
+            reinterpret_cast<PUCHAR>(&hash_length), sizeof(hash_length), &hash_length_read, 0))
+        || hash_length_read != sizeof(hash_length) || hash_length != kDigestLength) {
+        if (!BCRYPT_SUCCESS(algorithm.close())) {
+            file.close();
+        }
         return MP_CRYPTO_FAILED;
     }
 
@@ -113,7 +160,9 @@ MP_Result compute_digest(const wchar_t* path, std::array<UCHAR, kDigestLength>& 
     ULONG returned = 0;
     if (!BCRYPT_SUCCESS(BCryptGetProperty(algorithm.get(), BCRYPT_OBJECT_LENGTH,
             reinterpret_cast<PUCHAR>(&object_length), sizeof(object_length), &returned, 0))
-        || object_length == 0 || returned != sizeof(object_length)) {
+        || returned != sizeof(object_length) || object_length == 0 || object_length > 4096) {
+        algorithm.close();
+        file.close();
         return MP_CRYPTO_FAILED;
     }
 
@@ -121,42 +170,61 @@ MP_Result compute_digest(const wchar_t* path, std::array<UCHAR, kDigestLength>& 
     try {
         hash_object.resize(object_length);
     } catch (...) {
+        algorithm.close();
+        file.close();
         return MP_CRYPTO_FAILED;
     }
 
     HashHandle hash;
-    if (!BCRYPT_SUCCESS(BCryptCreateHash(algorithm.get(), hash.out(), hash_object.data(), object_length,
-            nullptr, 0, 0))) {
+    BCRYPT_HASH_HANDLE hash_raw = nullptr;
+    const NTSTATUS create_status = BCryptCreateHash(
+        algorithm.get(), &hash_raw, hash_object.data(), object_length, nullptr, 0, 0);
+    if (!BCRYPT_SUCCESS(create_status) || hash_raw == nullptr) {
+        if (hash_raw != nullptr) BCryptDestroyHash(hash_raw);
         SecureZeroMemory(hash_object.data(), hash_object.size());
+        algorithm.close();
+        file.close();
         return MP_CRYPTO_FAILED;
     }
+    hash.adopt(hash_raw);
 
     std::array<UCHAR, kChunkSize> chunk{};
+    auto release = [&](MP_Result outcome) {
+        const NTSTATUS destroy_status = hash.close();
+        SecureZeroMemory(hash_object.data(), hash_object.size());
+        const NTSTATUS provider_status = algorithm.close();
+        SecureZeroMemory(chunk.data(), chunk.size());
+        const bool file_closed = file.close();
+        if (outcome != MP_OK) {
+            SecureZeroMemory(digest.data(), digest.size());
+            return outcome;
+        }
+        if (!BCRYPT_SUCCESS(destroy_status) || !BCRYPT_SUCCESS(provider_status)) {
+            SecureZeroMemory(digest.data(), digest.size());
+            return MP_CRYPTO_FAILED;
+        }
+        if (!file_closed) {
+            SecureZeroMemory(digest.data(), digest.size());
+            return MP_FILE_OPEN_FAILED;
+        }
+        return MP_OK;
+    };
+
     DWORD bytes_read = 0;
     for (;;) {
         if (!ReadFile(file.get(), chunk.data(), static_cast<DWORD>(chunk.size()), &bytes_read, nullptr)) {
-            SecureZeroMemory(hash_object.data(), hash_object.size());
-            SecureZeroMemory(chunk.data(), chunk.size());
-            return MP_FILE_OPEN_FAILED;
+            return release(MP_FILE_OPEN_FAILED);
         }
-        if (bytes_read == 0) {
-            break;
-        }
+        if (bytes_read == 0) break;
+        if (bytes_read > chunk.size()) return release(MP_FILE_OPEN_FAILED);
         if (!BCRYPT_SUCCESS(BCryptHashData(hash.get(), chunk.data(), bytes_read, 0))) {
-            SecureZeroMemory(hash_object.data(), hash_object.size());
-            SecureZeroMemory(chunk.data(), chunk.size());
-            return MP_CRYPTO_FAILED;
+            return release(MP_CRYPTO_FAILED);
         }
     }
 
     const NTSTATUS finish_status = BCryptFinishHash(hash.get(), digest.data(), kDigestLength, 0);
-    SecureZeroMemory(hash_object.data(), hash_object.size());
-    SecureZeroMemory(chunk.data(), chunk.size());
-    if (!BCRYPT_SUCCESS(finish_status)) {
-        SecureZeroMemory(digest.data(), digest.size());
-        return MP_CRYPTO_FAILED;
-    }
-    return MP_OK;
+    if (!BCRYPT_SUCCESS(finish_status)) return release(MP_CRYPTO_FAILED);
+    return release(MP_OK);
 }
 
 int hex_value(unsigned char value) {
