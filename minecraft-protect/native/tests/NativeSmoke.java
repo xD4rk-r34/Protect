@@ -34,6 +34,7 @@ public final class NativeSmoke {
             if (first.equals(NativeIntegrity.sha256(file))) {
                 throw new AssertionError("Native hash did not detect changed file contents.");
             }
+            checkIntegrityFailures(file, first);
             verifySignedArtifactWithNativeHash(file);
 
             byte[] token = "signed-license-fixture".getBytes(StandardCharsets.UTF_8);
@@ -60,6 +61,52 @@ public final class NativeSmoke {
         } finally {
             Files.deleteIfExists(file);
         }
+    }
+
+    private static void checkIntegrityFailures(Path changedFile, String originalHash) throws Exception {
+        if (NativeIntegrity.verifySha256(changedFile, originalHash)) {
+            throw new AssertionError("A mismatched digest was returned as a match.");
+        }
+        Path directory = Files.createTempDirectory("minecraft-protect-native-dir-");
+        try {
+            expectIntegrityIo(() -> NativeIntegrity.sha256(directory), "directory");
+            try {
+                boolean matched = NativeIntegrity.verifySha256(directory, originalHash);
+                throw new AssertionError("Directory verification returned " + matched + " instead of failing.");
+            } catch (java.io.IOException expected) {
+                requireIoMessage(expected, "directory");
+            }
+            expectIntegrityIo(() -> NativeIntegrity.sha256(directory.resolve("missing-native-file.bin")), "open");
+            StringBuilder longPath = new StringBuilder("C:");
+            while (longPath.length() < 33000) {
+                longPath.append("\\aa");
+            }
+            expectIntegrityIo(() -> NativeIntegrity.sha256(Path.of(longPath.toString())), "invalid path");
+        } finally {
+            Files.deleteIfExists(directory);
+        }
+    }
+
+    private static void expectIntegrityIo(HashCall call, String messagePart) throws Exception {
+        try {
+            String hash = call.run();
+            throw new AssertionError("Integrity call returned a digest after an error: " + hash);
+        } catch (java.io.IOException expected) {
+            requireIoMessage(expected, messagePart);
+        }
+    }
+
+    private static void requireIoMessage(java.io.IOException error, String messagePart) {
+        String message = error.getMessage() == null ? "" : error.getMessage().toLowerCase();
+        if (!message.contains(messagePart)) {
+            throw new AssertionError("Expected IOException containing \"" + messagePart + "\" but was: "
+                    + error.getMessage());
+        }
+    }
+
+    @FunctionalInterface
+    private interface HashCall {
+        String run() throws Exception;
     }
 
     private static void checkLicenseBoundaries() throws Exception {
