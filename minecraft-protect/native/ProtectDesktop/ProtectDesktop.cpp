@@ -326,7 +326,6 @@ std::wstring QuoteArg(const std::wstring& arg) {
     return result;
 }
 
-
 bool ReadEnvironmentVariable(const wchar_t* name, std::wstring& value) {
     std::wstring buffer(32768, L'\0');
     const DWORD length = GetEnvironmentVariableW(name, buffer.data(), static_cast<DWORD>(buffer.size()));
