@@ -18,6 +18,7 @@
 #include <atomic>
 #include <memory>
 #include <iterator>
+#include <utility>
 #include <cwchar>
 #include <cwctype>
 
@@ -325,6 +326,50 @@ std::wstring QuoteArg(const std::wstring& arg) {
     return result;
 }
 
+
+bool ReadEnvironmentVariable(const wchar_t* name, std::wstring& value) {
+    std::wstring buffer(32768, L'\0');
+    const DWORD length = GetEnvironmentVariableW(name, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (length == 0 || length >= buffer.size()) return false;
+    buffer.resize(length);
+    value = std::move(buffer);
+    return true;
+}
+
+bool FindJavaExecutable(std::wstring& javaPath) {
+    const auto findInDirectory = [&javaPath](const std::wstring& directory) {
+        if (directory.empty()) return false;
+        fs::path candidate(directory);
+        if (!candidate.is_absolute()) return false;
+        candidate /= L"java.exe";
+        std::error_code error;
+        if (!fs::is_regular_file(candidate, error) || error) return false;
+        javaPath = candidate.lexically_normal().wstring();
+        return true;
+    };
+
+    std::wstring javaHome;
+    if (ReadEnvironmentVariable(L"JAVA_HOME", javaHome) && findInDirectory(javaHome)) return true;
+
+    std::wstring pathValue;
+    if (!ReadEnvironmentVariable(L"PATH", pathValue)) return false;
+    size_t start = 0;
+    while (start <= pathValue.size()) {
+        const size_t end = pathValue.find(L';', start);
+        std::wstring directory = pathValue.substr(start,
+            end == std::wstring::npos ? std::wstring::npos : end - start);
+        if (directory.size() >= 2 && directory.front() == L'"' && directory.back() == L'"') {
+            directory = directory.substr(1, directory.size() - 2);
+        }
+        // Empty PATH components mean the current directory on Windows. Skip
+        // them so a java.exe beside the launcher cannot shadow the intended JRE.
+        if (findInDirectory(directory)) return true;
+        if (end == std::wstring::npos) break;
+        start = end + 1;
+    }
+    return false;
+}
+
 std::wstring Timestamp() {
     SYSTEMTIME now{};
     GetLocalTime(&now);
@@ -453,9 +498,8 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
             return;
         }
     }
-    wchar_t javaPath[32768]{};
-    DWORD javaLength = SearchPathW(nullptr, L"java.exe", nullptr, static_cast<DWORD>(std::size(javaPath)), javaPath, nullptr);
-    if (javaLength == 0 || javaLength >= std::size(javaPath)) {
+    std::wstring javaPath;
+    if (!FindJavaExecutable(javaPath)) {
         PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Java 17 or later was not found. Install it and add java.exe to PATH."));
         PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
         return;
@@ -494,7 +538,7 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
     PROCESS_INFORMATION process{};
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');
-    BOOL created = CreateProcessW(javaPath, mutableCommand.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+    BOOL created = CreateProcessW(javaPath.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
                                   nullptr, appDir.c_str(), &startup, &process);
     CloseHandle(nullInput);
     CloseHandle(writePipe);
