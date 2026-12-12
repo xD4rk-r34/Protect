@@ -226,14 +226,16 @@ std::wstring TruncatePath(const fs::path& path, size_t limit = 64) {
 fs::path AppDirectory() {
     std::wstring buffer(32768, L'\0');
     DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-    if (length == 0 || length >= buffer.size()) return fs::current_path();
+    if (length == 0 || length >= buffer.size()) return {};
     buffer.resize(length);
     return fs::path(buffer).parent_path();
 }
 
 void LoadPrivateFonts() {
+    const fs::path appDir = AppDirectory();
+    if (appDir.empty()) return;
     gPrivateFonts = std::make_unique<PrivateFontCollection>();
-    const fs::path fontDir = AppDirectory() / L"fonts";
+    const fs::path fontDir = appDir / L"fonts";
     for (const wchar_t* filename : {L"grass-flower.otf", L"jost-book.ttf", L"jost-medium.ttf", L"inter-light.ttf"}) {
         const fs::path file = fontDir / filename;
         if (fs::is_regular_file(file)) gPrivateFonts->AddFontFile(file.c_str());
@@ -250,8 +252,10 @@ void LoadTaskbarIcons() {
         L"security-safe.png", L"more-square.png", L"setting-2.png",
         L"info-circle.png", L"folder-open.png", L"location.png"
     };
-    const fs::path iconDir = AppDirectory() / L"icons" / L"msdf";
-    const fs::path sourceDir = AppDirectory() / L"icons" / L"source";
+    const fs::path appDir = AppDirectory();
+    if (appDir.empty()) return;
+    const fs::path iconDir = appDir / L"icons" / L"msdf";
+    const fs::path sourceDir = appDir / L"icons" / L"source";
     for (size_t i = 0; i < filenames.size(); ++i) {
         const fs::path file = iconDir / filenames[i];
         if (fs::is_regular_file(file)) {
@@ -479,6 +483,11 @@ void PostText(HWND hwnd, UINT message, std::wstring* text) {
 
 void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
     const fs::path appDir = AppDirectory();
+    if (appDir.empty()) {
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not determine the application directory."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
     const fs::path jar = appDir / L"MinecraftProtect.jar";
     const fs::path lib = appDir / L"lib";
     const std::vector<fs::path> libraries = {
