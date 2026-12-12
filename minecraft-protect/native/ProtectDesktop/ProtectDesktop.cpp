@@ -18,6 +18,7 @@
 #include <atomic>
 #include <memory>
 #include <iterator>
+#include <utility>
 #include <cwchar>
 #include <cwctype>
 
@@ -225,14 +226,16 @@ std::wstring TruncatePath(const fs::path& path, size_t limit = 64) {
 fs::path AppDirectory() {
     std::wstring buffer(32768, L'\0');
     DWORD length = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-    if (length == 0 || length >= buffer.size()) return fs::current_path();
+    if (length == 0 || length >= buffer.size()) return {};
     buffer.resize(length);
     return fs::path(buffer).parent_path();
 }
 
 void LoadPrivateFonts() {
+    const fs::path appDir = AppDirectory();
+    if (appDir.empty()) return;
     gPrivateFonts = std::make_unique<PrivateFontCollection>();
-    const fs::path fontDir = AppDirectory() / L"fonts";
+    const fs::path fontDir = appDir / L"fonts";
     for (const wchar_t* filename : {L"grass-flower.otf", L"jost-book.ttf", L"jost-medium.ttf", L"inter-light.ttf"}) {
         const fs::path file = fontDir / filename;
         if (fs::is_regular_file(file)) gPrivateFonts->AddFontFile(file.c_str());
@@ -249,8 +252,10 @@ void LoadTaskbarIcons() {
         L"security-safe.png", L"more-square.png", L"setting-2.png",
         L"info-circle.png", L"folder-open.png", L"location.png"
     };
-    const fs::path iconDir = AppDirectory() / L"icons" / L"msdf";
-    const fs::path sourceDir = AppDirectory() / L"icons" / L"source";
+    const fs::path appDir = AppDirectory();
+    if (appDir.empty()) return;
+    const fs::path iconDir = appDir / L"icons" / L"msdf";
+    const fs::path sourceDir = appDir / L"icons" / L"source";
     for (size_t i = 0; i < filenames.size(); ++i) {
         const fs::path file = iconDir / filenames[i];
         if (fs::is_regular_file(file)) {
@@ -323,6 +328,49 @@ std::wstring QuoteArg(const std::wstring& arg) {
     result.append(slashes * 2, L'\\');
     result.push_back(L'\"');
     return result;
+}
+
+bool ReadEnvironmentVariable(const wchar_t* name, std::wstring& value) {
+    std::wstring buffer(32768, L'\0');
+    const DWORD length = GetEnvironmentVariableW(name, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (length == 0 || length >= buffer.size()) return false;
+    buffer.resize(length);
+    value = std::move(buffer);
+    return true;
+}
+
+bool FindJavaExecutable(std::wstring& javaPath) {
+    const auto findInDirectory = [&javaPath](const std::wstring& directory) {
+        if (directory.empty()) return false;
+        fs::path candidate(directory);
+        if (!candidate.is_absolute()) return false;
+        candidate /= L"java.exe";
+        std::error_code error;
+        if (!fs::is_regular_file(candidate, error) || error) return false;
+        javaPath = candidate.lexically_normal().wstring();
+        return true;
+    };
+
+    std::wstring javaHome;
+    if (ReadEnvironmentVariable(L"JAVA_HOME", javaHome) && findInDirectory(javaHome)) return true;
+
+    std::wstring pathValue;
+    if (!ReadEnvironmentVariable(L"PATH", pathValue)) return false;
+    size_t start = 0;
+    while (start <= pathValue.size()) {
+        const size_t end = pathValue.find(L';', start);
+        std::wstring directory = pathValue.substr(start,
+            end == std::wstring::npos ? std::wstring::npos : end - start);
+        if (directory.size() >= 2 && directory.front() == L'"' && directory.back() == L'"') {
+            directory = directory.substr(1, directory.size() - 2);
+        }
+        // Empty PATH components mean the current directory on Windows. Skip
+        // them so a java.exe beside the launcher cannot shadow the intended JRE.
+        if (findInDirectory(directory)) return true;
+        if (end == std::wstring::npos) break;
+        start = end + 1;
+    }
+    return false;
 }
 
 std::wstring Timestamp() {
@@ -435,6 +483,11 @@ void PostText(HWND hwnd, UINT message, std::wstring* text) {
 
 void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
     const fs::path appDir = AppDirectory();
+    if (appDir.empty()) {
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not determine the application directory."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
     const fs::path jar = appDir / L"MinecraftProtect.jar";
     const fs::path lib = appDir / L"lib";
     const std::vector<fs::path> libraries = {
@@ -453,9 +506,8 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
             return;
         }
     }
-    wchar_t javaPath[32768]{};
-    DWORD javaLength = SearchPathW(nullptr, L"java.exe", nullptr, static_cast<DWORD>(std::size(javaPath)), javaPath, nullptr);
-    if (javaLength == 0 || javaLength >= std::size(javaPath)) {
+    std::wstring javaPath;
+    if (!FindJavaExecutable(javaPath)) {
         PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Java 17 or later was not found. Install it and add java.exe to PATH."));
         PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
         return;
@@ -474,13 +526,13 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
         PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
         return;
     }
-    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-    startup.hStdOutput = writePipe;
-    startup.hStdError = writePipe;
+    if (!SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0)) {
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not secure the Java process output pipe."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
     HANDLE nullInput = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (nullInput == INVALID_HANDLE_VALUE) {
@@ -490,12 +542,65 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
         PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
         return;
     }
-    startup.hStdInput = nullInput;
+    SIZE_T attributeListBytes = 0;
+    if (InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeListBytes)
+        || GetLastError() != ERROR_INSUFFICIENT_BUFFER || attributeListBytes == 0) {
+        CloseHandle(nullInput);
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not configure Java process handle isolation."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
+    auto attributeList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
+        HeapAlloc(GetProcessHeap(), 0, attributeListBytes));
+    if (!attributeList) {
+        CloseHandle(nullInput);
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not allocate Java process startup data."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
+    if (!InitializeProcThreadAttributeList(attributeList, 1, 0, &attributeListBytes)) {
+        HeapFree(GetProcessHeap(), 0, attributeList);
+        CloseHandle(nullInput);
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not initialize Java process handle isolation."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
+    const std::array<HANDLE, 2> inheritedHandles{writePipe, nullInput};
+    if (!UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   const_cast<HANDLE*>(inheritedHandles.data()),
+                                   inheritedHandles.size() * sizeof(HANDLE), nullptr, nullptr)) {
+        DeleteProcThreadAttributeList(attributeList);
+        HeapFree(GetProcessHeap(), 0, attributeList);
+        CloseHandle(nullInput);
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not restrict Java process handles."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
+
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.StartupInfo.wShowWindow = SW_HIDE;
+    startup.StartupInfo.hStdInput = nullInput;
+    startup.StartupInfo.hStdOutput = writePipe;
+    startup.StartupInfo.hStdError = writePipe;
+    startup.lpAttributeList = attributeList;
     PROCESS_INFORMATION process{};
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');
-    BOOL created = CreateProcessW(javaPath, mutableCommand.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                  nullptr, appDir.c_str(), &startup, &process);
+    BOOL created = CreateProcessW(javaPath.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
+                                  CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                                  nullptr, appDir.c_str(), &startup.StartupInfo, &process);
+    DeleteProcThreadAttributeList(attributeList);
+    HeapFree(GetProcessHeap(), 0, attributeList);
     CloseHandle(nullInput);
     CloseHandle(writePipe);
     if (!created) {
@@ -504,10 +609,17 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
         PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
         return;
     }
+    constexpr size_t kMaxEngineOutputBytes = 2u * 1024u * 1024u;
     std::string bytes;
+    bool outputTruncated = false;
     char buffer[2048];
     DWORD read = 0;
-    while (ReadFile(readPipe, buffer, sizeof(buffer), &read, nullptr) && read > 0) bytes.append(buffer, read);
+    while (ReadFile(readPipe, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
+        const size_t remaining = kMaxEngineOutputBytes - bytes.size();
+        const size_t captured = std::min(static_cast<size_t>(read), remaining);
+        if (captured > 0) bytes.append(buffer, captured);
+        if (captured < read) outputTruncated = true;
+    }
     CloseHandle(readPipe);
     WaitForSingleObject(process.hProcess, INFINITE);
     DWORD exitCode = 2;
@@ -521,6 +633,9 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
         MultiByteToWideChar(CP_UTF8, 0, bytes.data(), static_cast<int>(bytes.size()), outputText.data(), chars);
     } else {
         outputText = L"The engine finished without a text report.";
+    }
+    if (outputTruncated) {
+        outputText += L"\n\n[Output truncated at 2 MiB.]";
     }
     PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(std::move(outputText)));
     PostMessageW(hwnd, WM_APP_BACKEND_DONE, exitCode, 0);
