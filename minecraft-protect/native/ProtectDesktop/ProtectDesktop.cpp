@@ -517,13 +517,13 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
         PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
         return;
     }
-    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-    startup.wShowWindow = SW_HIDE;
-    startup.hStdOutput = writePipe;
-    startup.hStdError = writePipe;
+    if (!SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0)) {
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not secure the Java process output pipe."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
     HANDLE nullInput = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &security,
                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (nullInput == INVALID_HANDLE_VALUE) {
@@ -533,12 +533,65 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
         PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
         return;
     }
-    startup.hStdInput = nullInput;
+    SIZE_T attributeListBytes = 0;
+    if (InitializeProcThreadAttributeList(nullptr, 1, 0, &attributeListBytes)
+        || GetLastError() != ERROR_INSUFFICIENT_BUFFER || attributeListBytes == 0) {
+        CloseHandle(nullInput);
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not configure Java process handle isolation."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
+    auto attributeList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
+        HeapAlloc(GetProcessHeap(), 0, attributeListBytes));
+    if (!attributeList) {
+        CloseHandle(nullInput);
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not allocate Java process startup data."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
+    if (!InitializeProcThreadAttributeList(attributeList, 1, 0, &attributeListBytes)) {
+        HeapFree(GetProcessHeap(), 0, attributeList);
+        CloseHandle(nullInput);
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not initialize Java process handle isolation."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
+    const std::array<HANDLE, 2> inheritedHandles{writePipe, nullInput};
+    if (!UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   const_cast<HANDLE*>(inheritedHandles.data()),
+                                   inheritedHandles.size() * sizeof(HANDLE), nullptr, nullptr)) {
+        DeleteProcThreadAttributeList(attributeList);
+        HeapFree(GetProcessHeap(), 0, attributeList);
+        CloseHandle(nullInput);
+        CloseHandle(writePipe);
+        CloseHandle(readPipe);
+        PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(L"Could not restrict Java process handles."));
+        PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
+        return;
+    }
+
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    startup.StartupInfo.wShowWindow = SW_HIDE;
+    startup.StartupInfo.hStdInput = nullInput;
+    startup.StartupInfo.hStdOutput = writePipe;
+    startup.StartupInfo.hStdError = writePipe;
+    startup.lpAttributeList = attributeList;
     PROCESS_INFORMATION process{};
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');
-    BOOL created = CreateProcessW(javaPath.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
-                                  nullptr, appDir.c_str(), &startup, &process);
+    BOOL created = CreateProcessW(javaPath.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
+                                  CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                                  nullptr, appDir.c_str(), &startup.StartupInfo, &process);
+    DeleteProcThreadAttributeList(attributeList);
+    HeapFree(GetProcessHeap(), 0, attributeList);
     CloseHandle(nullInput);
     CloseHandle(writePipe);
     if (!created) {
