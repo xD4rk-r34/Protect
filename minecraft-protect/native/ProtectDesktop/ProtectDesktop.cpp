@@ -600,10 +600,17 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
         PostMessageW(hwnd, WM_APP_BACKEND_DONE, 2, 0);
         return;
     }
+    constexpr size_t kMaxEngineOutputBytes = 2u * 1024u * 1024u;
     std::string bytes;
+    bool outputTruncated = false;
     char buffer[2048];
     DWORD read = 0;
-    while (ReadFile(readPipe, buffer, sizeof(buffer), &read, nullptr) && read > 0) bytes.append(buffer, read);
+    while (ReadFile(readPipe, buffer, sizeof(buffer), &read, nullptr) && read > 0) {
+        const size_t remaining = kMaxEngineOutputBytes - bytes.size();
+        const size_t captured = std::min(static_cast<size_t>(read), remaining);
+        if (captured > 0) bytes.append(buffer, captured);
+        if (captured < read) outputTruncated = true;
+    }
     CloseHandle(readPipe);
     WaitForSingleObject(process.hProcess, INFINITE);
     DWORD exitCode = 2;
@@ -617,6 +624,9 @@ void RunEngine(HWND hwnd, fs::path input, fs::path output, fs::path mapping) {
         MultiByteToWideChar(CP_UTF8, 0, bytes.data(), static_cast<int>(bytes.size()), outputText.data(), chars);
     } else {
         outputText = L"The engine finished without a text report.";
+    }
+    if (outputTruncated) {
+        outputText += L"\n\n[Output truncated at 2 MiB.]";
     }
     PostText(hwnd, WM_APP_BACKEND_LOG, new std::wstring(std::move(outputText)));
     PostMessageW(hwnd, WM_APP_BACKEND_DONE, exitCode, 0);
